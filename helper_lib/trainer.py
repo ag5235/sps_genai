@@ -205,3 +205,125 @@ def train_ebm(model, data_loader, optimizer, device='cpu', epochs=10, alpha=0.1,
 
     print("Finished Training")
     return model
+
+
+# ---------------------------------------------------------------
+# Module 9 Class Activity / Assignment 5: fine-tuning a Hugging Face causal LM
+# (training loop from Module 9 Practical 2, train_causal_lm)
+# ---------------------------------------------------------------
+import math
+from transformers import get_linear_schedule_with_warmup
+
+
+def evaluate_llm(model, data_loader, device='cpu'):
+    # Average loss on the answer tokens and its perplexity (exp of the loss)
+    model.eval()
+    total_loss, n_batches = 0.0, 0
+    with torch.no_grad():
+        for batch in data_loader:
+            batch = {k: v.to(device) for k, v in batch.items()}
+            total_loss += model(**batch).loss.item()
+            n_batches += 1
+    avg_loss = total_loss / n_batches
+    return avg_loss, math.exp(avg_loss)
+
+
+def train_llm(model, train_loader, eval_loader, device='cpu', epochs=1, lr=5e-5):
+    # The Hugging Face model computes the loss itself when we pass "labels" (prompt tokens are -100)
+    model = model.to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
+    total_steps = epochs * len(train_loader)
+    scheduler = get_linear_schedule_with_warmup(optimizer, int(0.05 * total_steps), total_steps)
+
+    loss_before, ppl_before = evaluate_llm(model, eval_loader, device)
+    print(f"Before fine-tuning: eval loss {loss_before:.3f}, perplexity {ppl_before:.1f}")
+
+    for epoch in range(epochs):
+        model.train()
+        running_loss = 0.0
+        progress = tqdm(train_loader, ncols=120, desc=f"Epoch {epoch+1}/{epochs}")
+        for batch_number, batch in enumerate(progress):
+            batch = {k: v.to(device) for k, v in batch.items()}
+            optimizer.zero_grad()
+            loss = model(**batch).loss
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            scheduler.step()
+
+            running_loss += loss.item()
+            if batch_number % 20 == 0:
+                progress.set_postfix(loss=f"{running_loss / (batch_number + 1):.3f}")
+
+        eval_loss, eval_ppl = evaluate_llm(model, eval_loader, device)
+        print(f"Epoch {epoch+1}: train loss {running_loss / len(train_loader):.3f}, "
+              f"eval loss {eval_loss:.3f}, perplexity {eval_ppl:.1f}")
+    return model
+
+
+# ---------------------------------------------------------------
+# Assignment 5: RL post-training with REINFORCE (Module 11 Practical 1)
+# and a group-relative baseline (GRPO advantage, Module 11 Practical 2)
+# ---------------------------------------------------------------
+from .evaluator import format_reward
+
+
+def group_advantages(rewards):
+    # Compare each answer with the other answers to the same question (GRPO-style advantage).
+    # If all answers get the same reward, every advantage is 0: no contrast, no signal.
+    r = torch.tensor(rewards, dtype=torch.float32)
+    return (r - r.mean()) / (r.std() + 1e-6)
+
+
+def completion_log_probs(model, sequences, prompt_len, eos_id):
+    # Sum of log-probabilities of the generated tokens (the "actions" the policy took)
+    completion = sequences[:, prompt_len:]
+    is_eos = (completion == eos_id).long()
+    # Keep tokens up to and including the first end-of-text token; the rest is padding
+    mask = ((is_eos.cumsum(dim=1) - is_eos) == 0).float()
+    logits = model(sequences).logits[:, prompt_len - 1:-1, :]
+    logp = torch.log_softmax(logits, dim=-1).gather(-1, completion.unsqueeze(-1)).squeeze(-1)
+    return (logp * mask).sum(dim=1)
+
+
+def train_rl(model, tokenizer, prompts, device='cpu', steps=150, group_size=4, lr=1e-5,
+             max_new_tokens=48, temperature=1.0):
+    model = model.to(device)
+    model.eval()  # dropout off, so the log-probs match the policy that sampled the answers
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
+    reward_history = []
+
+    progress = tqdm(range(steps), ncols=120, desc="RL")
+    for step in progress:
+        item = prompts[step % len(prompts)]
+        inputs = tokenizer(item["prompt"], return_tensors="pt").to(device)
+        prompt_len = inputs["input_ids"].shape[1]
+
+        # 1. Episodes: the current policy samples a group of answers to the same question
+        with torch.no_grad():
+            sequences = model.generate(**inputs, do_sample=True, temperature=temperature, top_k=50,
+                                       max_new_tokens=max_new_tokens, num_return_sequences=group_size,
+                                       pad_token_id=tokenizer.eos_token_id)
+        texts = tokenizer.batch_decode(sequences[:, prompt_len:], skip_special_tokens=True)
+
+        # 2. Rewards from our rules, turned into advantages
+        rewards = [format_reward(t, item["answers"]) for t in texts]
+        reward_history.append(sum(rewards) / len(rewards))
+        advantages = group_advantages(rewards).to(device)
+        if advantages.abs().sum() == 0:
+            continue  # all answers scored the same: nothing to learn from this question
+
+        # 3. Policy gradient: loss = -(log-prob x advantage), as in Module 11 compute_loss.
+        #    We use the log-probs of all generated tokens of every answer (the class code
+        #    passes only the last step's logp instead of the whole batch).
+        logp = completion_log_probs(model, sequences, prompt_len, tokenizer.eos_token_id)
+        loss = -(advantages * logp).mean()
+
+        optimizer.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+
+        recent = reward_history[-20:]
+        progress.set_postfix(avg_reward=f"{sum(recent) / len(recent):.2f}")
+    return model, reward_history

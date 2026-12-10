@@ -23,3 +23,43 @@ def evaluate_model(model, data_loader, criterion, device='cpu'):
     avg_loss = running_loss / len(data_loader)
     accuracy = 100 * test_correct / test_total
     return avg_loss, accuracy
+
+
+
+# ---------------------------------------------------------------
+# Assignment 5: rule-based reward and format evaluation for RL post-training
+# ---------------------------------------------------------------
+def format_reward(text, true_answers):
+    # Rule-based reward (Module 11): no human labels, just rules we define. Maximum = 3
+    clean = text.strip().lower()
+    reward = 0.0
+    if clean.startswith("that is a great question"):
+        reward += 1.0   # correct opening
+    if clean.rstrip(" .!").endswith("let me know if you have any other questions"):
+        reward += 1.0   # correct closing
+    if any(answer.lower() in clean for answer in true_answers):
+        reward += 1.0   # still contains the right answer
+    return reward
+
+
+def evaluate_format(model, tokenizer, prompts, device='cpu', max_new_tokens=48, do_sample=False):
+    # Share of answers with the right opening, the right closing, the correct answer, and all three
+    model.eval()
+    counts = {"start": 0, "end": 0, "correct": 0, "full_format": 0}
+    examples = []
+    for item in prompts:
+        inputs = tokenizer(item["prompt"], return_tensors="pt").to(device)
+        with torch.no_grad():
+            output = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=do_sample,
+                                    pad_token_id=tokenizer.eos_token_id)
+        text = tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+        clean = text.lower()
+        has_start = clean.startswith("that is a great question")
+        has_end = clean.rstrip(" .!").endswith("let me know if you have any other questions")
+        counts["start"] += has_start
+        counts["end"] += has_end
+        counts["correct"] += any(a.lower() in clean for a in item["answers"])
+        counts["full_format"] += has_start and has_end
+        examples.append(text)
+    rates = {k: 100.0 * v / len(prompts) for k, v in counts.items()}
+    return rates, examples

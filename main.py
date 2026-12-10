@@ -8,6 +8,7 @@ from app.classifier_model import CNNClassifier
 from fastapi import Response, Query
 from app.gan_model import DigitGenerator
 from app.image_generators import DiffusionImageGenerator, EnergyImageGenerator
+from app.llm_model import LLMGenerator
 
 app = FastAPI()
 
@@ -105,3 +106,39 @@ def generate_ebm(num_samples: int = Query(8, ge=1, le=32),
         ebm_generator = EnergyImageGenerator()
     png_bytes = ebm_generator.generate(num_samples, steps=langevin_steps, seed=seed)
     return Response(content=png_bytes, media_type="image/png")
+
+# ---------------------------------------------------------------
+# Module 9 Class Activity: GPT-2 fine-tuned on SQuAD (question answering)
+# ---------------------------------------------------------------
+class LLMRequest(BaseModel):
+    question: str
+    context: str = ""          # optional passage the answer should come from (SQuAD style)
+    max_new_tokens: int = 50
+
+llm_generator = None  # loaded on the first request (downloads the model from Hugging Face)
+
+@app.post("/generate_with_llm")
+def generate_with_llm(request: LLMRequest):
+    global llm_generator
+    if llm_generator is None:
+        llm_generator = LLMGenerator("arnav-goenka/gpt2-squad")
+    generated_text = llm_generator.generate(request.question, request.context, request.max_new_tokens)
+    return {"generated_text": generated_text}
+
+# ---------------------------------------------------------------
+# Assignment 5: the same GPT-2 after RL post-training (answers in a fixed format)
+# ---------------------------------------------------------------
+class RLRequest(BaseModel):
+    question: str
+    context: str = ""
+    max_new_tokens: int = 60   # room for the opening and closing sentences
+
+rl_generator = None  # loaded on the first request (downloads the model from Hugging Face)
+
+@app.post("/generate_with_rl")
+def generate_with_rl(request: RLRequest):
+    global rl_generator
+    if rl_generator is None:
+        rl_generator = LLMGenerator("arnav-goenka/gpt2-squad-rl")
+    generated_text = rl_generator.generate(request.question, request.context, request.max_new_tokens)
+    return {"generated_text": generated_text}

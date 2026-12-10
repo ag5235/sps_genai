@@ -22,6 +22,11 @@ COPY pyproject.toml uv.lock .python-version /code/
 # Install dependencies using uv
 RUN uv sync --frozen
 
+# Download the fine-tuned GPT-2 models (Module 9 activity and Assignment 5) from Hugging Face
+# at build time, so the first API request does not have to wait for the download
+RUN uv run hf download arnav-goenka/gpt2-squad && \
+    uv run hf download arnav-goenka/gpt2-squad-rl
+
 # Copy the application code
 COPY ./app /code/app
 COPY main.py /code/
