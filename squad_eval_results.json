@@ -1,0 +1,18 @@
+{
+  "Base GPT-2": {
+    "EM (%)": 1.0,
+    "F1 (%)": 11.9
+  },
+  "Fine-tuned on SQuAD (Module 9)": {
+    "EM (%)": 51.0,
+    "F1 (%)": 61.1
+  },
+  "After RL post-training (Assignment 5)": {
+    "EM (%)": 0.0,
+    "F1 (%)": 13.3
+  },
+  "After RL post-training (Assignment 5), answer only": {
+    "EM (%)": 42.0,
+    "F1 (%)": 57.0
+  }
+}

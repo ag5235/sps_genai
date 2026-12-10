@@ -63,3 +63,42 @@ def evaluate_format(model, tokenizer, prompts, device='cpu', max_new_tokens=48, 
         examples.append(text)
     rates = {k: 100.0 * v / len(prompts) for k, v in counts.items()}
     return rates, examples
+
+
+# ---------------------------------------------------------------
+# Official SQuAD metrics: Exact Match and F1 (copied from Module 9 Practical 2)
+# ---------------------------------------------------------------
+import re
+import string
+from collections import Counter
+import numpy as np
+
+
+def _normalize(s):
+    s = s.lower()
+    s = "".join(ch for ch in s if ch not in set(string.punctuation))
+    s = re.sub(r"\b(a|an|the)\b", " ", s)
+    return " ".join(s.split())
+
+
+def _f1(prediction, reference):
+    pred, ref = _normalize(prediction).split(), _normalize(reference).split()
+    common = sum((Counter(pred) & Counter(ref)).values())
+    if common == 0:
+        return 0.0
+    precision, recall = common / len(pred), common / len(ref)
+    return 2 * precision * recall / (precision + recall)
+
+
+def squad_scores(predictions, examples):
+    """Official SQuAD exact match and F1 (best over the reference answers), in %."""
+    em = [max(float(_normalize(p) == _normalize(r)) for r in e["answers"]) for p, e in zip(predictions, examples)]
+    f1 = [max(_f1(p, r) for r in e["answers"]) for p, e in zip(predictions, examples)]
+    return 100 * np.mean(em), 100 * np.mean(f1)
+
+
+def strip_format(text):
+    # Added for Assignment 5: remove the format sentences so only the answer itself is scored
+    text = re.sub(r"^\s*that is a great question!?\s*(the answer is)?\s*", "", text, flags=re.I)
+    text = re.sub(r"\s*\.?\s*let me know if you have any other questions\.?\s*$", "", text, flags=re.I)
+    return text.strip().rstrip(".")
